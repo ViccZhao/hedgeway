@@ -396,8 +396,11 @@ const Uploader = (() => {
     if (!reply || reply.ok !== true) throw new Error((reply && reply.error) || 'unexpected reply');
   }
   let chain = Promise.resolve();
+  // Only sessions whose player was shown the "your results are sent" notice are ever sent.
+  // A session played while nothing was being sent stays on the device, even if sending is turned on later.
+  const allowed = s => on && s.send_notice_shown === true;
   function flush(s, leftovers){   // resolves to 'off', 'sent' or 'failed'
-    if (!on) return Promise.resolve('off');
+    if (!allowed(s)) return Promise.resolve('off');
     chain = chain.then(async () => {
       try {
         for (const L of s.levels){ if (L.sent) continue; await post(pack(s, L, L.status)); L.sent = true; Store.save(s); }
@@ -408,7 +411,7 @@ const Uploader = (() => {
     return chain;
   }
   function beacon(s){   // last-moment, unconfirmed send as the page is hidden or closed; flush() repeats it later
-    if (!on || !navigator.sendBeacon) return;
+    if (!allowed(s) || !navigator.sendBeacon) return;
     try {
       for (const L of s.levels) if (!L.sent) navigator.sendBeacon(DATA_ENDPOINT, pack(s, L, L.status));
       if (s.in_progress) navigator.sendBeacon(DATA_ENDPOINT, pack(s, s.in_progress, 'unfinished'));
@@ -787,6 +790,7 @@ function newSession(code, age){
       leg_shortest_cells:'shortest grid route for each leg',
       status:'complete = all flags found and pointing done; skipped = the player pressed Skip; unfinished = the page was hidden or closed part-way (kept under in_progress)',
       sent:'true once the collector confirmed it received this map; absent when nothing is sent',
+      send_notice_shown:'true when the start screen told the player their results are sent to the research team; only such sessions are ever sent',
       path_ratio:'distance walked divided by the shortest route (1 = shortest)',
       bearing:'degrees clockwise from map-up (0 = up, 90 = right)',
       pointing_error_deg:'response bearing minus true bearing to the start; positive = clockwise',
@@ -794,6 +798,7 @@ function newSession(code, age){
       walk_speed_cells_per_s:SPEED, turn_speed_deg_per_s:100
     },
     maps:Object.fromEntries(LEVEL_DEFS.map(d => [d.id, { start_heading:d.heading, rows:d.rows }])),
+    send_notice_shown:Uploader.on,   // whether the start screen told this player their results are sent to the research team
     finished:false, in_progress:null, levels:[]
   };
 }
@@ -941,7 +946,7 @@ function setResMsg(){
 }
 function sendNow(){
   const s = G.session;
-  if (!Uploader.on){ G.sendState = 'off'; setResMsg(); return; }
+  if (!Uploader.on || !s.send_notice_shown){ G.sendState = 'off'; setResMsg(); return; }
   G.sendState = 'sending'; setResMsg();
   Uploader.flush(s).then(state => { if (G.session === s){ G.sendState = state; setResMsg(); } });
 }
@@ -975,7 +980,7 @@ function showSaved(){
     const done = s.levels.filter(L => L.level !== 'practice' && L.completed).length;
     let when = s.started_at; try { when = new Date(s.started_at).toLocaleString([], { dateStyle:'medium', timeStyle:'short' }); } catch (e) {}
     const cells = [s.participant_code, when, done + ' of ' + countedLevels()];
-    if (Uploader.on) cells.push(s.levels.length && s.levels.every(L => L.sent) ? 'Yes' : 'Not yet');
+    if (Uploader.on) cells.push(!s.send_notice_shown ? 'Kept here only' : s.levels.length && s.levels.every(L => L.sent) ? 'Yes' : 'Not yet');
     for (const c of cells){ const td = document.createElement('td'); td.textContent = c; tr.append(td); }
     body.append(tr);
   }

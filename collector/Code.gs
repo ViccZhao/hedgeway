@@ -38,7 +38,7 @@ function doPost(e) {
     const path = JSON.stringify(Array.isArray(r.trajectory) ? r.trajectory : []);
     const rowId = d.session_id + '/' + r.level;
     const row = [
-      rowId, new Date(), status, asText(d.participant_code, 60), asText(d.age_band, 20), d.session_id, asText(d.started_at, 40), asText(d.version, 20),
+      rowId, new Date(), status, asText(d.participant_code, 60), asText(d.age_band, 20), asText(d.session_id, 12), asText(d.started_at, 40), asText(d.version, 20),
       r.level, num(r.flags), r.completed ? 1 : 0, num(r.map_study_s), num(r.walk_time_s), num(r.distance_cells), num(r.shortest_route_cells), num(r.path_ratio),
       list(r.flag_times_s), list(r.leg_times_s), list(r.leg_distances_cells), list(r.leg_shortest_cells),
       num(p.error_deg), num(p.abs_error_deg), num(p.time_s), num(p.true_bearing_deg), num(p.response_bearing_deg),

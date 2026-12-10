@@ -44,6 +44,8 @@ This is a safety net, not an archive: clearing the browser's data removes it, an
 
 From then on each map a player finishes is sent as one row per session and map, including the path walked. Sending a map twice replaces its row. If sending fails, the player is told and asked to copy the results instead, and the game tries again on their next visit.
 
+Only sessions whose player saw the "your results are sent" notice on the start screen are ever sent (`send_notice_shown` in the data). Sessions recorded while sending was off stay on the device, even after it is switched on.
+
 Before switching this on:
 
 - The start screen then tells players their results are sent to the research team. Make sure that matches your consent wording and your institution's rules for research data.
