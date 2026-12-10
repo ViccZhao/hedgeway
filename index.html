@@ -79,7 +79,8 @@ th,td{padding:9px 12px;text-align:right;white-space:nowrap}
 th:first-child,td:first-child{text-align:left}
 thead th{font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:var(--marigold);border-bottom:2px solid rgba(247,244,234,.35)}
 tbody tr+tr td{border-top:1px solid rgba(247,244,234,.16)}
-#resText{width:100%;height:120px;font:13px/1.4 ui-monospace,Consolas,Menlo,monospace;border-radius:10px;border:2px solid rgba(247,244,234,.5);background:var(--enamel-deep);color:var(--chalk);padding:10px;resize:vertical}
+.btnrow .btn{align-self:center}
+#resText,#savedText{width:100%;height:120px;font:13px/1.4 ui-monospace,Consolas,Menlo,monospace;border-radius:10px;border:2px solid rgba(247,244,234,.5);background:var(--enamel-deep);color:var(--chalk);padding:10px;resize:vertical}
 
 /* In-game overlay */
 .hud{position:absolute;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:flex-start;gap:12px;pointer-events:none;user-select:none;-webkit-user-select:none}
@@ -169,8 +170,11 @@ tbody tr+tr td{border-top:1px solid rgba(247,244,234,.16)}
           </select>
         </label>
       </div>
-      <button type="button" class="btn" id="startBtn">Start the practice round</button>
-      <p class="small">One practice round and three maps, about six minutes. This is a research game about finding your way. It is not a medical test and cannot diagnose anything. Your results stay on this device until you copy and send them yourself.</p>
+      <div class="btnrow">
+        <button type="button" class="btn" id="startBtn">Start the practice round</button>
+        <button type="button" class="btn-quiet" id="savedBtn" hidden>Saved results</button>
+      </div>
+      <p class="small">One practice round and three maps, about six minutes. This is a research game about finding your way. It is not a medical test and cannot diagnose anything. <span id="privacyNote">Your results stay on this device until you copy and send them yourself.</span></p>
     </div>
   </section>
 
@@ -201,7 +205,7 @@ tbody tr+tr td{border-top:1px solid rgba(247,244,234,.16)}
     <div class="sign wide">
       <p class="eyebrow">All maps finished</p>
       <h2>Your results</h2>
-      <p>Participant <strong id="resCode"></strong>. Copy the results and send them to the person who gave you this link.</p>
+      <p>Participant <strong id="resCode"></strong>. <span id="resMsg" role="status">Copy the results and send them to the person who gave you this link.</span></p>
       <div class="tablewrap">
         <table>
           <thead><tr><th>Map</th><th>Studied</th><th>Walked</th><th>Distance</th><th>Shortest</th><th>Extra</th><th>Pointing</th></tr></thead>
@@ -213,10 +217,34 @@ tbody tr+tr td{border-top:1px solid rgba(247,244,234,.16)}
         <button type="button" class="btn" id="copyCsvBtn">Copy summary</button>
         <button type="button" class="btn-quiet" id="copyJsonBtn">Copy full data</button>
         <button type="button" class="btn-quiet" id="dlBtn" hidden>Save data file</button>
+        <button type="button" class="btn-quiet" id="retryBtn" hidden>Try sending again</button>
         <button type="button" class="btn-quiet" id="againBtn">Play again</button>
       </div>
       <label class="small" for="resText" id="resLabel">Summary, one line per map</label>
       <textarea id="resText" readonly spellcheck="false"></textarea>
+    </div>
+  </section>
+
+  <section class="screen" id="scrSaved" hidden>
+    <div class="sign wide">
+      <p class="eyebrow">This browser</p>
+      <h2>Saved results</h2>
+      <p id="savedLead"></p>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Participant</th><th>Started</th><th>Maps finished</th><th id="savedSentHead">Sent</th></tr></thead>
+          <tbody id="savedBody"></tbody>
+        </table>
+      </div>
+      <div class="btnrow">
+        <button type="button" class="btn" id="savedCsvBtn">Copy all summaries</button>
+        <button type="button" class="btn-quiet" id="savedJsonBtn">Copy all data</button>
+        <button type="button" class="btn-quiet" id="savedDlBtn" hidden>Save data file</button>
+        <button type="button" class="btn-quiet" id="savedDelBtn">Delete all</button>
+        <button type="button" class="btn-quiet" id="savedBackBtn">Back</button>
+      </div>
+      <label class="small" for="savedText" id="savedLabel">All summaries, one line per map</label>
+      <textarea id="savedText" readonly spellcheck="false"></textarea>
     </div>
   </section>
 
@@ -232,8 +260,15 @@ tbody tr+tr td{border-top:1px solid rgba(247,244,234,.16)}
 <script>
 (() => {
 'use strict';
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const $ = id => document.getElementById(id);
+
+/* ---------- Where results go ----------
+   Results are always kept in this browser (see Store below). To also send them to the research
+   team, put the collector's web address here (see collector/Code.gs and the README). Leave it
+   empty to send nothing. It is a constant in this file on purpose and is never read from the
+   link, so nobody can redirect a player's data by handing them a doctored address. */
+const DATA_ENDPOINT = '';
 
 /* ---------- Maps: fixed, so every player gets the same ones ----------
    #  hedge      .  path      S  start      1-9  flags, visited in order
@@ -305,6 +340,82 @@ const r1 = v => Math.round(v * 10) / 10;
 const r2 = v => Math.round(v * 100) / 100;
 const wrap180 = d => ((d % 360) + 540) % 360 - 180;
 const bearingDeg = a => (((a * 180 / Math.PI + 90) % 360) + 360) % 360;   // 0 = map-up, 90 = map-right
+
+/* ---------- Store: every session, kept in this browser ----------
+   One entry per session, written after every finished or skipped map and whenever the page is
+   hidden or closed, so a player who stops early still leaves what they did. Browser storage is a
+   safety net: clearing the browser's data removes it. */
+const Store = (() => {
+  const PREFIX = 'hedgeway:v1:session:';
+  const mem = new Map();   // used for this visit only when the browser refuses storage
+  let usable = true;
+  try { localStorage.setItem(PREFIX + 'probe', '1'); localStorage.removeItem(PREFIX + 'probe'); } catch (e) { usable = false; }
+  function save(session){   // true only when it really reached the browser's storage
+    session.saved_at = new Date().toISOString();
+    const text = JSON.stringify(session);
+    if (usable){ try { localStorage.setItem(PREFIX + session.session_id, text); mem.delete(session.session_id); return true; } catch (e) {} }
+    mem.set(session.session_id, text); return false;
+  }
+  function all(){
+    const out = new Map();
+    if (usable){
+      try {
+        for (let i = 0; i < localStorage.length; i++){
+          const k = localStorage.key(i); if (!k || !k.startsWith(PREFIX)) continue;
+          try { const s = JSON.parse(localStorage.getItem(k)); if (s && s.session_id && Array.isArray(s.levels)) out.set(s.session_id, s); } catch (e) {}
+        }
+      } catch (e) {}
+    }
+    for (const [id, text] of mem) out.set(id, JSON.parse(text));
+    return [...out.values()].sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+  }
+  function clear(){
+    if (usable){
+      try {
+        const keys = [];
+        for (let i = 0; i < localStorage.length; i++){ const k = localStorage.key(i); if (k && k.startsWith(PREFIX)) keys.push(k); }
+        keys.forEach(k => localStorage.removeItem(k));
+      } catch (e) {}
+    }
+    mem.clear();
+  }
+  return { save, all, clear, lasting:() => usable };
+})();
+
+/* ---------- Uploader: sends each map's record to the collector, when one is set ----------
+   One message per map, keyed by session and map, so sending the same record twice is harmless.
+   A record counts as sent only when the collector answers {"ok":true}. */
+const Uploader = (() => {
+  const on = /^https:\/\/|^http:\/\/localhost[:\/]/.test(DATA_ENDPOINT);
+  const pack = (s, rec, status) => JSON.stringify({ game:'hedgeway', version:s.version, session_id:s.session_id, participant_code:s.participant_code,
+    age_band:s.age_band, started_at:s.started_at, screen_px:s.screen_px, status, record:rec });
+  async function post(body){
+    const res = await fetch(DATA_ENDPOINT, { method:'POST', body, redirect:'follow' });   // plain-text body: the browser sends no preflight
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const reply = await res.json().catch(() => null);
+    if (!reply || reply.ok !== true) throw new Error((reply && reply.error) || 'unexpected reply');
+  }
+  let chain = Promise.resolve();
+  function flush(s, leftovers){   // resolves to 'off', 'sent' or 'failed'
+    if (!on) return Promise.resolve('off');
+    chain = chain.then(async () => {
+      try {
+        for (const L of s.levels){ if (L.sent) continue; await post(pack(s, L, L.status)); L.sent = true; Store.save(s); }
+        if (leftovers && s.in_progress && !s.in_progress.sent){ await post(pack(s, s.in_progress, 'unfinished')); s.in_progress.sent = true; Store.save(s); }
+        return 'sent';
+      } catch (e) { return 'failed'; }
+    });
+    return chain;
+  }
+  function beacon(s){   // last-moment, unconfirmed send as the page is hidden or closed; flush() repeats it later
+    if (!on || !navigator.sendBeacon) return;
+    try {
+      for (const L of s.levels) if (!L.sent) navigator.sendBeacon(DATA_ENDPOINT, pack(s, L, L.status));
+      if (s.in_progress) navigator.sendBeacon(DATA_ENDPOINT, pack(s, s.in_progress, 'unfinished'));
+    } catch (e) {}
+  }
+  return { on, flush, beacon };
+})();
 
 /* ---------- Map parsing and checking ---------- */
 function shortestSteps(grid, W, H, a, b){
@@ -625,7 +736,7 @@ const G = { phase:'demo', levelIdx:0, lvl:null, px:0, py:0, ang:0, next:0, clock
 const held = { l:false, r:false, f:false, b:false };
 const used = { keyboard:false, touch:false, mouse:false };
 const pads = [$('padL'), $('padF'), $('padR')];
-const SCREENS = ['scrIntro', 'scrMap', 'scrDone', 'scrResults', 'scrError'];
+const SCREENS = ['scrIntro', 'scrMap', 'scrDone', 'scrResults', 'scrSaved', 'scrError'];
 function show(id){ for (const s of SCREENS) $(s).hidden = s !== id; }
 function clearHeld(){ held.l = held.r = held.f = held.b = false; for (const p of pads) p.classList.remove('is-down'); }
 function countedLevels(){ return LV.length - 1; }
@@ -670,6 +781,12 @@ function newSession(code, age){
       time:'seconds, counted only while the page is visible',
       distance:'map cells (one hedge block wide)',
       shortest_route_cells:'shortest route through the flags in order, counted in grid steps; cutting corners can walk slightly less',
+      flag_times_s:'seconds from the start of walking until each flag was reached (running total)',
+      leg_times_s:'seconds spent finding each flag, counted from the previous flag (or from the start for flag 1)',
+      leg_distances_cells:'distance walked while finding each flag',
+      leg_shortest_cells:'shortest grid route for each leg',
+      status:'complete = all flags found and pointing done; skipped = the player pressed Skip; unfinished = the page was hidden or closed part-way (kept under in_progress)',
+      sent:'true once the collector confirmed it received this map; absent when nothing is sent',
       path_ratio:'distance walked divided by the shortest route (1 = shortest)',
       bearing:'degrees clockwise from map-up (0 = up, 90 = right)',
       pointing_error_deg:'response bearing minus true bearing to the start; positive = clockwise',
@@ -677,7 +794,7 @@ function newSession(code, age){
       walk_speed_cells_per_s:SPEED, turn_speed_deg_per_s:100
     },
     maps:Object.fromEntries(LEVEL_DEFS.map(d => [d.id, { start_heading:d.heading, rows:d.rows }])),
-    levels:[]
+    finished:false, in_progress:null, levels:[]
   };
 }
 
@@ -685,9 +802,10 @@ function newSession(code, age){
 function beginLevel(i){
   const lvl = LV[i];
   G.levelIdx = i; G.lvl = lvl; G.phase = 'map'; G.clock = 0; clearHeld();
-  G.rec = { level:lvl.id, flags:lvl.flags.length, start_bearing_deg:Math.round(bearingDeg(lvl.heading)), completed:false,
+  G.rec = { level:lvl.id, flags:lvl.flags.length, start_bearing_deg:Math.round(bearingDeg(lvl.heading)), status:'unfinished', completed:false,
             map_study_s:null, walk_time_s:null, distance_cells:null, shortest_route_cells:lvl.shortest, path_ratio:null,
-            flag_times_s:[], pointing:null, input:'', trajectory:[] };
+            flag_times_s:[], leg_times_s:[], leg_distances_cells:[], leg_shortest_cells:lvl.legs.slice(),
+            pointing:null, input:'', trajectory:[] };
   $('hud').hidden = true; $('dock').hidden = true;
   $('mapEyebrow').textContent = levelLabel(i);
   const n = lvl.flags.length;
@@ -709,7 +827,7 @@ function startWalking(){
   initAudio();
   G.rec.map_study_s = r1(G.clock);
   G.px = lvl.start.x; G.py = lvl.start.y; G.ang = lvl.heading;
-  G.next = 0; G.dist = 0; G.clock = 0; G.sampleAt = SAMPLE; G.lastWrong = -10;
+  G.next = 0; G.dist = 0; G.clock = 0; G.sampleAt = SAMPLE; G.lastWrong = -10; G.legT0 = 0; G.legD0 = 0;
   sample(0);
   used.keyboard = used.touch = used.mouse = false;
   G.phase = 'nav'; clearHeld();
@@ -748,8 +866,12 @@ function skipLevel(){
 }
 function finishLevel(){
   const rec = G.rec, i = G.levelIdx;
-  rec.input = Object.keys(used).filter(k => used[k]).join('+') || 'none';
-  G.session.levels.push(rec);
+  rec.input = inputUsed();
+  rec.status = rec.completed ? 'complete' : 'skipped';
+  G.session.levels.push(rec); G.session.in_progress = null;
+  if (i + 1 >= LV.length) G.session.finished = true;
+  G.savedOk = Store.save(G.session);
+  sendNow();
   G.phase = 'done'; G.doneAt = performance.now(); clearHeld(); dirty = true;
   $('hud').hidden = true; $('dock').hidden = true;
   $('doneEyebrow').textContent = levelLabel(i);
@@ -785,20 +907,84 @@ function nextStep(){
 }
 
 /* ---------- Results ---------- */
-function summaryCSV(){
-  const s = G.session;
-  const head = ['participant_code', 'age_band', 'session_id', 'started_at', 'game_version', 'level', 'flags', 'completed', 'map_study_s', 'walk_time_s',
-                'distance_cells', 'shortest_route_cells', 'path_ratio', 'pointing_error_deg', 'pointing_abs_error_deg', 'pointing_time_s', 'input'];
+const CSV_HEAD = ['participant_code', 'age_band', 'session_id', 'started_at', 'game_version', 'level', 'flags', 'status', 'completed', 'map_study_s', 'walk_time_s',
+                  'distance_cells', 'shortest_route_cells', 'path_ratio', 'flag_times_s', 'leg_times_s', 'leg_distances_cells', 'leg_shortest_cells',
+                  'pointing_error_deg', 'pointing_abs_error_deg', 'pointing_time_s', 'input'];
+function csvFor(sessions){   // one line per map; lists inside a cell are separated by semicolons
   const q = v => v == null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-  const lines = [head.join(',')];
-  for (const L of s.levels){
-    const p = L.pointing;
-    lines.push([s.participant_code, s.age_band, s.session_id, s.started_at, s.version, L.level, L.flags, L.completed ? 1 : 0, L.map_study_s, L.walk_time_s,
-                L.distance_cells, L.shortest_route_cells, L.path_ratio, p ? p.error_deg : null, p ? p.abs_error_deg : null, p ? p.time_s : null, L.input].map(q).join(','));
+  const list = v => Array.isArray(v) ? v.join(';') : null;
+  const lines = [CSV_HEAD.join(',')];
+  for (const s of sessions){
+    for (const L of (s.in_progress ? s.levels.concat([s.in_progress]) : s.levels)){
+      const p = L.pointing;
+      lines.push([s.participant_code, s.age_band, s.session_id, s.started_at, s.version, L.level, L.flags, L.status || (L.completed ? 'complete' : 'skipped'), L.completed ? 1 : 0,
+                  L.map_study_s, L.walk_time_s, L.distance_cells, L.shortest_route_cells, L.path_ratio,
+                  list(L.flag_times_s), list(L.leg_times_s), list(L.leg_distances_cells), list(L.leg_shortest_cells),
+                  p ? p.error_deg : null, p ? p.abs_error_deg : null, p ? p.time_s : null, L.input].map(q).join(','));
+    }
   }
   return lines.join('\n');
 }
+function summaryCSV(){ return csvFor([G.session]); }
 function fullJSON(){ return JSON.stringify(G.session); }
+function inputUsed(){ return Object.keys(used).filter(k => used[k]).join('+') || 'none'; }
+
+// What the results screen says about where the results went. It never claims more than happened.
+function setResMsg(){
+  const st = G.sendState;
+  $('retryBtn').hidden = st !== 'failed';
+  $('resMsg').textContent =
+      st === 'sent' ? 'Your results were sent to the research team. You can close this page.'
+    : st === 'sending' ? 'Sending your results to the research team…'
+    : st === 'failed' ? 'Your results could not be sent. Please copy them and send them to the person who gave you this link.'
+    : 'Copy the results and send them to the person who gave you this link.' + (G.savedOk ? ' A copy is kept in this browser.' : '');
+}
+function sendNow(){
+  const s = G.session;
+  if (!Uploader.on){ G.sendState = 'off'; setResMsg(); return; }
+  G.sendState = 'sending'; setResMsg();
+  Uploader.flush(s).then(state => { if (G.session === s){ G.sendState = state; setResMsg(); } });
+}
+// The page is being hidden or closed: keep what exists so far, including a map that is under way.
+function onLeave(){
+  clearHeld();
+  const s = G.session; if (!s) return;
+  if (G.phase === 'map' || G.phase === 'nav' || G.phase === 'point'){
+    const snap = Object.assign({}, G.rec, { status:'unfinished', left_during:G.phase, input:inputUsed() });
+    if (G.phase === 'map') snap.map_study_s = r1(G.clock);
+    if (G.phase === 'nav'){ snap.walk_time_s = r1(G.clock); snap.distance_cells = r2(G.dist); }
+    s.in_progress = snap;
+  }
+  if (!s.levels.length && !s.in_progress) return;
+  Store.save(s);
+  Uploader.beacon(s);
+}
+
+/* ---------- Saved results (everything this browser holds) ---------- */
+function refreshSavedBtn(){
+  const n = Store.all().length, b = $('savedBtn');
+  b.hidden = n === 0; b.textContent = 'Saved results (' + n + ')';
+}
+function showSaved(){
+  const list = Store.all(), body = $('savedBody'); body.textContent = '';
+  $('savedLead').textContent = (list.length === 1 ? '1 session is kept in this browser. Clearing the browser’s data removes it' : list.length + ' sessions are kept in this browser. Clearing the browser’s data removes them') +
+    ', so copy or save what you need.';
+  $('savedSentHead').hidden = !Uploader.on;
+  for (const s of list){
+    const tr = document.createElement('tr');
+    const done = s.levels.filter(L => L.level !== 'practice' && L.completed).length;
+    let when = s.started_at; try { when = new Date(s.started_at).toLocaleString([], { dateStyle:'medium', timeStyle:'short' }); } catch (e) {}
+    const cells = [s.participant_code, when, done + ' of ' + countedLevels()];
+    if (Uploader.on) cells.push(s.levels.length && s.levels.every(L => L.sent) ? 'Yes' : 'Not yet');
+    for (const c of cells){ const td = document.createElement('td'); td.textContent = c; tr.append(td); }
+    body.append(tr);
+  }
+  $('savedText').value = csvFor(list);
+  $('savedLabel').textContent = 'All summaries, one line per map';
+  show('scrSaved');
+  $('scrSaved').scrollTop = 0;
+}
+
 function showResults(){
   G.phase = 'results'; clearHeld(); dirty = true;
   $('hud').hidden = true; $('dock').hidden = true;
@@ -820,6 +1006,7 @@ function showResults(){
   }
   $('resText').value = summaryCSV();
   $('resLabel').textContent = 'Summary, one line per map';
+  setResMsg();
   show('scrResults');
   $('scrResults').scrollTop = 0;
 }
@@ -827,8 +1014,8 @@ function flash(btn, text){
   const old = btn.dataset.label || btn.textContent; btn.dataset.label = old; btn.textContent = text;
   setTimeout(() => { btn.textContent = old; }, 1800);
 }
-async function copyOut(text, label, btn){
-  const ta = $('resText'); ta.value = text; $('resLabel').textContent = label;
+async function copyOut(text, label, btn, where){
+  const ta = $(where || 'resText'); ta.value = text; $(where === 'savedText' ? 'savedLabel' : 'resLabel').textContent = label;
   try { await navigator.clipboard.writeText(text); flash(btn, 'Copied'); }
   catch (e) {
     ta.focus(); ta.select();
@@ -847,7 +1034,8 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => { const k = KEYS[e.key]; if (k) held[k] = false; });
 window.addEventListener('blur', clearHeld);
-document.addEventListener('visibilitychange', clearHeld);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') onLeave(); else clearHeld(); });
+window.addEventListener('pagehide', onLeave);
 function bindPad(el, key){
   el.addEventListener('pointerdown', e => {
     e.preventDefault(); held[key] = true; el.classList.add('is-down');
@@ -878,7 +1066,8 @@ function update(dt){
   if (G.clock >= G.sampleAt){ sample(G.sampleAt); G.sampleAt += SAMPLE; if (G.sampleAt < G.clock) G.sampleAt = G.clock; }
   const f = lvl.flags[G.next];
   if (Math.hypot(f.x - G.px, f.y - G.py) < CAPTURE){
-    G.rec.flag_times_s.push(r1(G.clock)); G.next++;
+    G.rec.flag_times_s.push(r1(G.clock)); G.rec.leg_times_s.push(r1(G.clock - G.legT0)); G.rec.leg_distances_cells.push(r2(G.dist - G.legD0));
+    G.legT0 = G.clock; G.legD0 = G.dist; G.next++;
     const all = G.next >= lvl.flags.length; chime(all);
     if (all){ startPointing(); return; }
     setHud(); toast('Flag ' + f.n + ' found. Now find flag ' + (f.n + 1) + '.');
@@ -928,12 +1117,33 @@ $('nextBtn').addEventListener('click', nextStep);
 $('copyCsvBtn').addEventListener('click', e => copyOut(summaryCSV(), 'Summary, one line per map', e.currentTarget));
 $('copyJsonBtn').addEventListener('click', e => copyOut(fullJSON(), 'Full data, including the path walked', e.currentTarget));
 $('againBtn').addEventListener('click', () => { const s = G.session; G.session = newSession(s.participant_code.startsWith('anon-') ? '' : s.participant_code, s.age_band); beginLevel(0); });
+$('retryBtn').addEventListener('click', sendNow);
+$('savedBtn').addEventListener('click', showSaved);
+$('savedBackBtn').addEventListener('click', () => { refreshSavedBtn(); show('scrIntro'); });
+$('savedCsvBtn').addEventListener('click', e => copyOut(csvFor(Store.all()), 'All summaries, one line per map', e.currentTarget, 'savedText'));
+$('savedJsonBtn').addEventListener('click', e => copyOut(JSON.stringify(Store.all()), 'All data, including the paths walked', e.currentTarget, 'savedText'));
+let delArmed = 0;
+$('savedDelBtn').addEventListener('click', e => {   // two presses, so one slip does not erase everything
+  const btn = e.currentTarget;
+  if (!delArmed){
+    btn.textContent = 'Press again to delete all';
+    delArmed = setTimeout(() => { delArmed = 0; btn.textContent = 'Delete all'; }, 4000);
+    return;
+  }
+  clearTimeout(delArmed); delArmed = 0; btn.textContent = 'Delete all';
+  Store.clear(); refreshSavedBtn(); show('scrIntro');
+});
 
 let saver = null;
 (async () => {
   try { saver = await window.claude?.use?.('downloads'); } catch (e) { saver = null; }
-  if (saver) $('dlBtn').hidden = false;
+  if (saver){ $('dlBtn').hidden = false; $('savedDlBtn').hidden = false; }
 })();
+$('savedDlBtn').addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  try { await saver.save({ filename:'hedgeway-all-sessions.json', data:JSON.stringify(Store.all()) }); flash(btn, 'Saved'); }
+  catch (err) { flash(btn, err && err.code === 'declined' ? 'Not saved' : 'Could not save here'); }
+});
 $('dlBtn').addEventListener('click', async e => {
   const btn = e.currentTarget;
   try { await saver.save({ filename:'hedgeway-' + G.session.participant_code.replace(/[^\w-]+/g, '_') + '.json', data:fullJSON() }); flash(btn, 'Saved'); }
@@ -955,11 +1165,25 @@ function boot(data){
   }
   if (window.ResizeObserver) new ResizeObserver(resize).observe(stage); else window.addEventListener('resize', resize);
   resize();
+  // Tell the player truthfully where their results go.
+  $('privacyNote').textContent = Uploader.on
+    ? 'After each map, your results are sent to the research team: your times, the path you walked, and the code and age group above if you fill them in. A copy is kept in this browser.'
+    : Store.lasting() ? 'Your results are kept in this browser and go nowhere else until you copy and send them yourself.'
+    : 'Your results stay on this page until you copy and send them yourself.';
+  refreshSavedBtn();
   // Coming back after the page was updated: keep finished maps and continue with the next one.
   const s = data && data.session;
   if (s && s.game === 'hedgeway' && Array.isArray(s.levels)){
     G.session = s;
+    if (s.levels.length){ G.savedOk = Store.save(s); sendNow(); }
     if (s.levels.length >= LV.length) showResults(); else beginLevel(s.levels.length);
+  }
+  // Results from earlier visits that never reached the collector get another try.
+  if (Uploader.on){
+    for (const old of Store.all()){
+      if (G.session && old.session_id === G.session.session_id) continue;
+      if (old.levels.some(L => !L.sent) || (old.in_progress && !old.in_progress.sent)) Uploader.flush(old, true);
+    }
   }
   lastT = performance.now();
   requestAnimationFrame(frame);
@@ -968,7 +1192,7 @@ try { window.claude?.hot?.snapshot?.(() => (G.session ? { session:G.session } : 
 if (window.claude?.hot?.ready) window.claude.hot.ready(boot); else boot(window.claude?.hot?.data ?? {});
 
 // A small handle for checking the maps and stepping the game from the console.
-window.hedgeway = { version:VERSION, levels:() => LV.map(l => ({ id:l.id, size:[l.W, l.H], flags:l.flags.length, legs:l.legs, shortest:l.shortest })), state:G, step:ms => tick(lastT + ms) };
+window.hedgeway = { version:VERSION, levels:() => LV.map(l => ({ id:l.id, size:[l.W, l.H], flags:l.flags.length, legs:l.legs, shortest:l.shortest })), state:G, step:ms => tick(lastT + ms), store:Store, sending:Uploader.on };
 })();
 </script>
 </body>
